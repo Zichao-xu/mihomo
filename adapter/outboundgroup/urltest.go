@@ -130,7 +130,7 @@ func (u *URLTest) fast(touch bool) C.Proxy {
 		}
 
 		if u.throughput != nil {
-			if fast := u.throughput.pick(proxies, u.testUrl); fast != nil {
+			if fast := u.throughput.pick(proxies, u.testUrl, u.fastNode); fast != nil {
 				u.fastNode = fast
 				return fast, nil
 			}
@@ -204,6 +204,7 @@ func (u *URLTest) MarshalJSON() ([]byte, error) {
 		m["strategy"] = "throughput"
 		m["speeds"] = speeds // bytes per second
 		m["lastSpeedTest"] = lastTest
+		m["speedHistory"] = u.throughput.history(all)
 	}
 	return json.Marshal(m)
 }

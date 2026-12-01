@@ -28,19 +28,103 @@ func TestThroughputPick(t *testing.T) {
 	proxies := []C.Proxy{a, b, c}
 	tt := newTestTester(throughputOption{tolerance: 10})
 
-	if p := tt.pick(proxies, ""); p != nil {
+	if p := tt.pick(proxies, "", nil); p != nil {
 		t.Fatalf("expect nil without results, got %s", p.Name())
 	}
 
 	tt.speeds = map[string]uint64{"a": 100, "b": 500, "c": 0}
-	if p := tt.pick(proxies, ""); p == nil || p.Name() != "b" {
+	if p := tt.pick(proxies, "", nil); p == nil || p.Name() != "b" {
 		t.Fatalf("expect b, got %v", p)
 	}
 
 	// a falls within 10% of b, delay decides; both unknown so the first in order wins
 	tt.speeds = map[string]uint64{"a": 460, "b": 500}
-	if p := tt.pick(proxies, ""); p == nil || p.Name() != "a" {
+	if p := tt.pick(proxies, "", nil); p == nil || p.Name() != "a" {
 		t.Fatalf("expect a by tie-break, got %v", p)
+	}
+}
+
+type fakeDelayProxy struct {
+	C.Proxy
+	delay uint16
+	dead  bool
+}
+
+func (f *fakeDelayProxy) LastDelayForTestUrl(string) uint16 { return f.delay }
+func (f *fakeDelayProxy) AliveForTestUrl(string) bool       { return !f.dead }
+
+func TestThroughputPickSticky(t *testing.T) {
+	a := &fakeDelayProxy{Proxy: namedDirect("a"), delay: 50}
+	b := &fakeDelayProxy{Proxy: namedDirect("b"), delay: 80}
+	c := &fakeDelayProxy{Proxy: namedDirect("c"), delay: 10}
+	proxies := []C.Proxy{a, b, c}
+	tt := newTestTester(throughputOption{tolerance: 10})
+	tt.speeds = map[string]uint64{"a": 500, "b": 470, "c": 100}
+
+	// no current: lowest latency within the tier
+	cur := tt.pick(proxies, "", nil)
+	if cur == nil || cur.Name() != "a" {
+		t.Fatalf("expect a, got %v", cur)
+	}
+
+	// b becomes lower latency but a is still in the tier: keep a
+	b.delay = 20
+	if p := tt.pick(proxies, "", cur); p.Name() != "a" {
+		t.Fatalf("expect sticky a, got %s", p.Name())
+	}
+
+	// current b stays even though a is both faster and lower latency, as long as b is in the tier
+	b.delay, a.delay = 80, 30
+	if p := tt.pick(proxies, "", b); p.Name() != "b" {
+		t.Fatalf("expect sticky b, got %s", p.Name())
+	}
+
+	// b drops out of the tier: reselect
+	tt.speeds["b"] = 300
+	if p := tt.pick(proxies, "", b); p.Name() != "a" {
+		t.Fatalf("expect a after b dropped out, got %s", p.Name())
+	}
+
+	// a dies: reselect among the rest
+	a.dead = true
+	tt.speeds["b"] = 470
+	if p := tt.pick(proxies, "", a); p.Name() != "b" {
+		t.Fatalf("expect b after a died, got %s", p.Name())
+	}
+
+	// current not in the group any more: reselect
+	if p := tt.pick(proxies, "", namedDirect("gone")); p.Name() != "b" {
+		t.Fatalf("expect b for removed current, got %s", p.Name())
+	}
+}
+
+func TestThroughputHistory(t *testing.T) {
+	throughputHistoryMu.Lock()
+	throughputHistory = map[throughputCacheKey][]SpeedSample{}
+	throughputHistoryMu.Unlock()
+
+	tt := newTestTester(throughputOption{url: "http://h", timeout: time.Second, maxBytes: 1})
+	key := throughputCacheKey{proxy: "a", url: tt.url, timeout: tt.timeout, maxBytes: tt.maxBytes}
+	base := time.Now()
+	for i := 0; i < throughputHistoryLen+5; i++ {
+		recordThroughputHistory(key, SpeedSample{Time: base.Add(time.Duration(i) * time.Minute), Speed: uint64(i)})
+	}
+
+	h := tt.history([]string{"a", "b"})
+	if _, ok := h["b"]; ok {
+		t.Fatalf("b has no history")
+	}
+	if len(h["a"]) != throughputHistoryLen {
+		t.Fatalf("expect %d samples, got %d", throughputHistoryLen, len(h["a"]))
+	}
+	if h["a"][0].Speed != 5 || h["a"][throughputHistoryLen-1].Speed != uint64(throughputHistoryLen+4) {
+		t.Fatalf("expect the most recent samples oldest first, got %v", h["a"])
+	}
+
+	// a group with different test parameters doesn't see it
+	other := newTestTester(throughputOption{url: "http://other", timeout: time.Second, maxBytes: 1})
+	if len(other.history([]string{"a"})) != 0 {
+		t.Fatalf("history leaked across test parameters")
 	}
 }
 

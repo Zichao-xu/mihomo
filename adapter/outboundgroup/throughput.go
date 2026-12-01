@@ -33,9 +33,22 @@ const (
 var (
 	throughputMu    sync.Mutex
 	throughputCache = map[throughputCacheKey]throughputResult{}
+
+	// history has its own lock, throughputMu is held for the whole download
+	throughputHistoryMu sync.RWMutex
+	throughputHistory   = map[throughputCacheKey][]SpeedSample{}
 )
 
-const throughputCacheTTL = 24 * time.Hour
+const (
+	throughputCacheTTL   = 24 * time.Hour
+	throughputHistoryLen = 12
+)
+
+// SpeedSample is one speed test result, Speed is bytes per second and 0 means failed.
+type SpeedSample struct {
+	Time  time.Time `json:"time"`
+	Speed uint64    `json:"speed"`
+}
 
 type throughputCacheKey struct {
 	proxy    string
@@ -191,7 +204,37 @@ func (t *throughputTester) measureShared(proxy C.Proxy) uint64 {
 		}
 	}
 	throughputCache[key] = throughputResult{speed: speed, at: now}
+	recordThroughputHistory(key, SpeedSample{Time: now, Speed: speed})
 	return speed
+}
+
+func recordThroughputHistory(key throughputCacheKey, sample SpeedSample) {
+	throughputHistoryMu.Lock()
+	defer throughputHistoryMu.Unlock()
+	h := append(throughputHistory[key], sample)
+	if len(h) > throughputHistoryLen {
+		h = append([]SpeedSample(nil), h[len(h)-throughputHistoryLen:]...)
+	}
+	throughputHistory[key] = h
+	for k, v := range throughputHistory {
+		if len(v) > 0 && sample.Time.Sub(v[len(v)-1].Time) > throughputCacheTTL {
+			delete(throughputHistory, k)
+		}
+	}
+}
+
+// history returns the recent speed tests of the given proxies, oldest first.
+func (t *throughputTester) history(names []string) map[string][]SpeedSample {
+	throughputHistoryMu.RLock()
+	defer throughputHistoryMu.RUnlock()
+	out := make(map[string][]SpeedSample, len(names))
+	for _, name := range names {
+		key := throughputCacheKey{proxy: name, url: t.url, timeout: t.timeout, maxBytes: t.maxBytes}
+		if h := throughputHistory[key]; len(h) > 0 {
+			out[name] = append([]SpeedSample(nil), h...)
+		}
+	}
+	return out
 }
 
 func (t *throughputTester) measure(proxy C.Proxy) (uint64, error) {
@@ -246,8 +289,10 @@ func (t *throughputTester) speedOf(name string) uint64 {
 
 // pick returns the fastest alive proxy; among proxies whose speed is within
 // tolerance percent of the fastest, the lowest latency one wins.
+// The current proxy is kept as long as it is alive and still within tolerance,
+// so latency jitter inside the same tier doesn't move new connections around.
 // It returns nil when there is no usable result yet, so caller can fall back to latency.
-func (t *throughputTester) pick(proxies []C.Proxy, testUrl string) C.Proxy {
+func (t *throughputTester) pick(proxies []C.Proxy, testUrl string, current C.Proxy) C.Proxy {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
@@ -269,6 +314,9 @@ func (t *throughputTester) pick(proxies []C.Proxy, testUrl string) C.Proxy {
 	for _, proxy := range proxies {
 		if !proxy.AliveForTestUrl(testUrl) || t.speeds[proxy.Name()] < floor {
 			continue
+		}
+		if current != nil && proxy.Name() == current.Name() {
+			return proxy
 		}
 		if best == nil || proxy.LastDelayForTestUrl(testUrl) < best.LastDelayForTestUrl(testUrl) {
 			best = proxy
