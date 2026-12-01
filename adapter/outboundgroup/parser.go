@@ -186,7 +186,7 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 
 	switch groupOption.Type {
 	case "url-test":
-		opt := URLTestOption{}
+		opt := URLTestOption{ThroughputTolerance: -1}
 		err = decoder.Decode(config, &opt)
 		if err != nil {
 			return nil, err

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/metacubex/mihomo/common/callback"
@@ -16,6 +18,14 @@ import (
 
 type URLTestOption struct {
 	Tolerance uint16 `group:"tolerance,omitempty"`
+
+	// strategy: throughput
+	Strategy            string `group:"strategy,omitempty"`
+	ThroughputURL       string `group:"throughput-url,omitempty"`
+	ThroughputTimeout   int    `group:"throughput-timeout,omitempty"`  // milliseconds
+	ThroughputInterval  int    `group:"throughput-interval,omitempty"` // seconds
+	ThroughputMaxBytes  int64  `group:"throughput-max-bytes,omitempty"`
+	ThroughputTolerance int    `group:"throughput-tolerance,omitempty"` // percent, -1 means default
 }
 
 type URLTest struct {
@@ -27,6 +37,7 @@ type URLTest struct {
 	disableUDP     bool
 	fastNode       C.Proxy
 	fastSingle     *singledo.Single[C.Proxy]
+	throughput     *throughputTester
 }
 
 func (u *URLTest) Now() string {
@@ -101,6 +112,9 @@ func (u *URLTest) healthCheck() {
 }
 
 func (u *URLTest) fast(touch bool) C.Proxy {
+	if touch && u.throughput != nil {
+		u.throughput.touch()
+	}
 	elm, _, shared := u.fastSingle.Do(func() (C.Proxy, error) {
 		proxies := u.GetProxies(touch)
 		if u.selected != "" {
@@ -112,6 +126,13 @@ func (u *URLTest) fast(touch bool) C.Proxy {
 					u.fastNode = proxy
 					return proxy, nil
 				}
+			}
+		}
+
+		if u.throughput != nil {
+			if fast := u.throughput.pick(proxies, u.testUrl); fast != nil {
+				u.fastNode = fast
+				return fast, nil
 			}
 		}
 
@@ -167,7 +188,7 @@ func (u *URLTest) MarshalJSON() ([]byte, error) {
 	for _, proxy := range u.GetProxies(false) {
 		all = append(all, proxy.Name())
 	}
-	return json.Marshal(map[string]any{
+	m := map[string]any{
 		"type":           u.Type().String(),
 		"now":            u.Now(),
 		"all":            all,
@@ -177,7 +198,14 @@ func (u *URLTest) MarshalJSON() ([]byte, error) {
 		"hidden":         u.Hidden(),
 		"icon":           u.Icon(),
 		"emptyFallback":  u.EmptyFallback().Name(),
-	})
+	}
+	if u.throughput != nil {
+		speeds, lastTest := u.throughput.snapshot()
+		m["strategy"] = "throughput"
+		m["speeds"] = speeds // bytes per second
+		m["lastSpeedTest"] = lastTest
+	}
+	return json.Marshal(m)
 }
 
 func (u *URLTest) Providers() []P.ProxyProvider {
@@ -215,6 +243,17 @@ func NewURLTest(option GroupCommonOption, urlTestOption URLTestOption, emptyFall
 		testUrl:        option.URL,
 		expectedStatus: option.ExpectedStatus,
 		tolerance:      urlTestOption.Tolerance,
+	}
+
+	if strings.EqualFold(urlTestOption.Strategy, "throughput") {
+		urlTest.throughput = newThroughputTester(throughputOption{
+			url:       urlTestOption.ThroughputURL,
+			timeout:   time.Duration(urlTestOption.ThroughputTimeout) * time.Millisecond,
+			interval:  time.Duration(urlTestOption.ThroughputInterval) * time.Second,
+			maxBytes:  urlTestOption.ThroughputMaxBytes,
+			tolerance: urlTestOption.ThroughputTolerance,
+		}, urlTest.GroupBase, urlTest.fastSingle, option.Lazy)
+		runtime.SetFinalizer(urlTest, func(u *URLTest) { u.throughput.close() })
 	}
 
 	return urlTest, nil
