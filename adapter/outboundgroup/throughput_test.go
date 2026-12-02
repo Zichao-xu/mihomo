@@ -194,7 +194,7 @@ func TestThroughputSharedSerialAndCached(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for _, p := range proxies {
-				if tt.measureShared(p) == 0 {
+				if tt.measureShared(p, opt.interval/2) == 0 {
 					t.Errorf("zero speed for %s", p.Name())
 				}
 			}
@@ -211,7 +211,7 @@ func TestThroughputSharedSerialAndCached(t *testing.T) {
 
 	// a group with a different test url must not reuse results
 	other := newTestTester(throughputOption{url: srv.URL + "/other", timeout: time.Second, maxBytes: 1 << 20, interval: time.Hour})
-	other.measureShared(proxies[0])
+	other.measureShared(proxies[0], time.Hour)
 	if total != int32(len(proxies))+1 {
 		t.Fatalf("different params should measure again, total %d", total)
 	}

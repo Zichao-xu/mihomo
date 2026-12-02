@@ -20,12 +20,16 @@ type URLTestOption struct {
 	Tolerance uint16 `group:"tolerance,omitempty"`
 
 	// strategy: throughput
-	Strategy            string `group:"strategy,omitempty"`
-	ThroughputURL       string `group:"throughput-url,omitempty"`
-	ThroughputTimeout   int    `group:"throughput-timeout,omitempty"`  // milliseconds
-	ThroughputInterval  int    `group:"throughput-interval,omitempty"` // seconds
-	ThroughputMaxBytes  int64  `group:"throughput-max-bytes,omitempty"`
-	ThroughputTolerance int    `group:"throughput-tolerance,omitempty"` // percent, -1 means default
+	Strategy           string `group:"strategy,omitempty"`
+	ThroughputURL      string `group:"throughput-url,omitempty"`
+	ThroughputTimeout  int    `group:"throughput-timeout,omitempty"`  // milliseconds
+	ThroughputInterval int    `group:"throughput-interval,omitempty"` // seconds
+	ThroughputMaxBytes int64  `group:"throughput-max-bytes,omitempty"`
+	// seconds; the proxy new connections go to is tested this often, -1 disables
+	ThroughputActiveInterval int `group:"throughput-active-interval,omitempty"`
+	// seconds; proxies far behind the fastest are tested this often
+	ThroughputSlowInterval int `group:"throughput-slow-interval,omitempty"`
+	ThroughputTolerance    int `group:"throughput-tolerance,omitempty"` // percent, -1 means default
 }
 
 type URLTest struct {
@@ -165,6 +169,9 @@ func (u *URLTest) fast(touch bool) C.Proxy {
 	if shared && touch { // a shared fastSingle.Do() may cause providers untouched, so we touch them again
 		u.Touch()
 	}
+	if u.throughput != nil && elm != nil {
+		u.throughput.setCurrent(elm.Name())
+	}
 
 	return elm
 }
@@ -248,12 +255,14 @@ func NewURLTest(option GroupCommonOption, urlTestOption URLTestOption, emptyFall
 
 	if strings.EqualFold(urlTestOption.Strategy, "throughput") {
 		urlTest.throughput = newThroughputTester(throughputOption{
-			url:       urlTestOption.ThroughputURL,
-			timeout:   time.Duration(urlTestOption.ThroughputTimeout) * time.Millisecond,
-			interval:  time.Duration(urlTestOption.ThroughputInterval) * time.Second,
-			maxBytes:  urlTestOption.ThroughputMaxBytes,
-			tolerance: urlTestOption.ThroughputTolerance,
-		}, urlTest.GroupBase, urlTest.fastSingle, option.Lazy)
+			url:            urlTestOption.ThroughputURL,
+			timeout:        time.Duration(urlTestOption.ThroughputTimeout) * time.Millisecond,
+			interval:       time.Duration(urlTestOption.ThroughputInterval) * time.Second,
+			maxBytes:       urlTestOption.ThroughputMaxBytes,
+			tolerance:      urlTestOption.ThroughputTolerance,
+			activeInterval: time.Duration(urlTestOption.ThroughputActiveInterval) * time.Second,
+			slowInterval:   time.Duration(urlTestOption.ThroughputSlowInterval) * time.Second,
+		}, urlTest.GroupBase, urlTest.fastSingle, option.Lazy, option.URL)
 		runtime.SetFinalizer(urlTest, func(u *URLTest) { u.throughput.close() })
 	}
 
