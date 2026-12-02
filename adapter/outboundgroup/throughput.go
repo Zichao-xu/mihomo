@@ -41,7 +41,7 @@ var (
 
 const (
 	throughputCacheTTL   = 24 * time.Hour
-	throughputHistoryLen = 12
+	throughputHistoryLen = 48
 )
 
 // SpeedSample is one speed test result, Speed is bytes per second and 0 means failed.
